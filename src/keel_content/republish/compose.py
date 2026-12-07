@@ -111,6 +111,8 @@ def compose(workspace, brand_path=None, logo_path=None) -> dict:
     out_dir.mkdir(exist_ok=True)
     written = {"posts": [], "grafts": []}
     for i, output in enumerate(plan["outputs"]):
+        if output["kind"] == "brief":
+            continue  # written by a later stage, never composed here
         if output["kind"] == "post":
             written["posts"].append(str(compose_post(output, out_dir, brand)))
         else:

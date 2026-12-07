@@ -17,9 +17,15 @@ The division of labour is deliberate:
 
 A model is paid for exactly two things in between: mapping each extracted visual
 job onto a component or a builder, and writing the prose.
+
+For news, a plan's outputs can be ``brief``s: posts whose prose a host's own writing
+stage produces. ``harvest`` fetches their sources' text for that stage, and
+``originality`` proves the written piece shares no long word run with them.
 """
 from .plan import PLAN_SCHEMA, validate_plan
 from .compose import compose
 from .brief import visual_opportunities
+from .originality import copied_runs, shared_ratio
 
-__all__ = ["PLAN_SCHEMA", "validate_plan", "compose", "visual_opportunities"]
+__all__ = ["PLAN_SCHEMA", "validate_plan", "compose", "visual_opportunities",
+           "copied_runs", "shared_ratio"]

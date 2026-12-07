@@ -10,7 +10,7 @@ PLAN_SCHEMA: dict[str, Any] = {
         "Says which harvested sources feed which outputs. The counts are "
         "independent: merge several sources into one article, split one source "
         "into several, or emit a single visual grafted into a post that already "
-        "exists."),
+        "exists. A brief is a post whose prose a later stage writes."),
     "type": "object",
     "required": ["outputs"],
     "properties": {
@@ -57,6 +57,27 @@ PLAN_SCHEMA: dict[str, Any] = {
                                 },
                             },
                         },
+                    },
+                },
+                {
+                    "type": "object",
+                    "title": "brief: a post planned now and written by a later stage",
+                    "required": ["kind", "slug", "from", "angle"],
+                    "properties": {
+                        "kind": {"const": "brief"},
+                        "slug": {"type": "string",
+                                 "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+                        "from": {"type": "array", "minItems": 1,
+                                 "items": {"type": "string"},
+                                 "description": "Source URLs or harvest ids the writer reads."},
+                        "angle": {"type": "string", "minLength": 20,
+                                  "description": (
+                                      "What our piece adds that no single source has: "
+                                      "the question it answers for our reader.")},
+                        "target": {"enum": ["news", "blog"]},
+                        "category": {"type": "string"},
+                        "items": {"type": "array", "items": {"type": ["integer", "string"]},
+                                  "description": "Feed item ids this brief consumes, if any."},
                     },
                 },
                 {
@@ -139,6 +160,8 @@ def _validate_without_jsonschema(plan: dict) -> list[str]:
             for key in ("slug", "from", "bundle"):
                 if not out.get(key):
                     errors.append(f"outputs.{i}: post is missing {key}")
+        elif kind == "brief":
+            pass  # its required fields are named by _semantic_checks
         elif kind == "graft":
             for key in ("target_slug", "anchor"):
                 if not out.get(key):
@@ -146,7 +169,7 @@ def _validate_without_jsonschema(plan: dict) -> list[str]:
             if not out.get("visual") and not out.get("figure"):
                 errors.append(f"outputs.{i}: graft needs a visual or a figure")
         else:
-            errors.append(f"outputs.{i}: kind must be 'post' or 'graft', got {kind!r}")
+            errors.append(f"outputs.{i}: kind must be 'post', 'brief' or 'graft', got {kind!r}")
     return errors + _semantic_checks(plan)
 
 
@@ -154,13 +177,18 @@ def _semantic_checks(plan: dict) -> list[str]:
     """Rules the JSON Schema cannot express."""
     errors = []
     for i, out in enumerate(plan.get("outputs") or []):
+        if out.get("kind") == "brief":
+            # oneOf hides which field a brief lacks; name it, so a writer can fix it.
+            errors += [f"outputs.{i}: brief is missing {key}"
+                       for key in ("slug", "from", "angle") if not out.get(key)]
+            continue
         if out.get("kind") != "graft":
             continue
         if out.get("visual") and out.get("figure"):
             errors.append(f"outputs.{i}: a graft carries a visual OR a figure, not both")
         if not out.get("visual") and not out.get("figure"):
             errors.append(f"outputs.{i}: a graft needs either a visual or a figure")
-    slugs = [o.get("slug") for o in plan.get("outputs") or [] if o.get("kind") == "post"]
-    for slug in {s for s in slugs if slugs.count(s) > 1}:
-        errors.append(f"two post outputs share the slug {slug!r}")
+    slugs = [o.get("slug") for o in plan.get("outputs") or [] if o.get("kind") in ("post", "brief")]
+    for slug in sorted({s for s in slugs if slugs.count(s) > 1}):
+        errors.append(f"two outputs share the slug {slug!r}")
     return errors

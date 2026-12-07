@@ -95,6 +95,30 @@ price chart. And a match needs at least two meaningful words in common — one i
 a coincidence. A missed match costs a figure drawn from scratch, which is
 cheap; a false match costs a visual that answers the wrong question.
 
+## News: briefs, source text and the originality gate
+
+A news host does not want a finished bundle from the plan: its own research, writing
+and fact-check stages produce the prose. So a plan output can be a third kind,
+`brief`: a post planned now and written later.
+
+```json
+{ "kind": "brief", "slug": "aave-record-liquidations-no-bad-debt", "category": "defi",
+  "target": "news", "angle": "What a record liquidation day without bad debt says about lending risk",
+  "from": ["https://example.com/a-report", "https://example.org/another-report"], "items": [412, 418] }
+```
+
+`angle` is required: what the piece answers that no single source does. `items` are
+the keel-crawler feed items the brief consumes, when it came from an RSS intake.
+`compose()` skips briefs.
+
+- `keel_content.republish.harvest.harvest_texts(urls, workspace)` fetches each
+  source's prose once (page-extract), into `<workspace>/harvest/<id>.md` plus a
+  manifest; `load_texts` reads them back.
+- `keel_content.republish.originality.copied_runs(piece, {label: text})` returns
+  every run of twelve or more consecutive words the piece shares with a source,
+  quoted speech excepted. A host's importer refuses a piece with any run.
+  `shared_ratio` is the softer five-word shingle overlap, for a report.
+
 ## Shipping
 
 ```bash
