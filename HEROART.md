@@ -555,6 +555,7 @@ Two looks, approved for KriptoTech on 2026-12-09 (board options 15 and 16):
 The chain per story is `write_brief`, then `shoot`, then `inspect`, then `compose`, all in `make_hero`:
 
 - **The brief.** A cheap text model reads title, excerpt, takeaways and body, and returns the figure, caption and two scenes as JSON. The figure is kept only when the story writes it (`$399.1M` also matches `$399.1 million`). Nothing is invented.
+- **Variety (0.21.0).** The brief asks for the story's own event, not a generic set. The host passes `avoid`, the scenes of its latest pictures, so a run of stories does not repeat one setting. It may pass `chooser(brief)` to balance the looks; without it every story with a figure gets the plate.
 - **The shot.** Every prompt starts with `RULES`: no text, logos, brand marks or recognisable people. The host's `Style` adds its photographic language.
 - **The check.** The text model looks at the picture and rejects words, logos or a wrong coin symbol. A rejected picture is shot again, three takes at most. After that `make_hero` returns None and the host keeps its own picture.
 - **Compose.** The picture is cover-cropped to `Theme.size`. A host whose pages crop the lead picture to square boxes sets `text_left=SQUARE_SAFE`, so the words survive every centred crop.
@@ -562,7 +563,7 @@ The chain per story is `write_brief`, then `shoot`, then `inspect`, then `compos
 Every call goes through `core.gemini_client`: `generate(..., images=[...])` for the vision check and
 `generate_image(...)` for the shot. Both log tokens and dollars. Shots are cached by prompt in a folder, and briefs
 and checks in a `DirStore`. Cost measured on 2026-12-09 with `gemini-3.1-flash-image` at 2K and
-`gemini-3.5-flash-lite`: about $0.13 per accepted picture.
+`gemini-3.5-flash-lite`: about $0.13 per accepted picture. With `gemini-nano-banana-3` at 2K about $0.06.
 
 ```python
 from keel_content.heroart.photo import SQUARE_SAFE, DirStore, Story, Style, Theme, make_hero

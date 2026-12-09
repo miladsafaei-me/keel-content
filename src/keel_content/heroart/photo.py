@@ -40,7 +40,7 @@ from ..core.gemini_client import GeminiError
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "photo-hero-v1"
+PROMPT_VERSION = "photo-hero-v2"
 
 #: Said before every scene, whatever the host's style: the words a lead picture must never carry.
 RULES = ("Photorealistic photograph, 16:9 landscape. Absolutely no text, letters, numbers, signage, logos, "
@@ -146,10 +146,13 @@ metaphor: one sentence describing a single photographable scene that is a strong
   names. No real or recognisable people; people may appear only as anonymous silhouettes or from behind.
 wide: one sentence describing a calm, atmospheric scene about the story's own subject, with that subject in the
   right third of the frame and dark, quiet negative space in the left third. Same restrictions as metaphor.
-Both scenes must read at a glance as being about this story's market or asset, not as a generic mood picture:
-  build them from things like coins, a trading desk with glowing charts (no readable text), validator servers,
-  a vault, a regulator's or exchange's building (unmarked), or the city the story names. No empty landscapes,
-  mountains or lone figures gazing at a view.
+Both scenes must read at a glance as being about this story's own event, not as a generic mood picture.
+  Start from what actually happened (a hack, a court ruling, an outflow, a hard fork, an account closure, a
+  liquidation, a new listing) and photograph that event's own physical world: its place, its objects, its
+  people at work. Vary the setting, the scale (macro close-up, desk, room, street, aerial), the time of day and
+  the light from story to story. Server rooms and data centres only when the story is about infrastructure
+  itself (validators, nodes, an outage). Trading desks with monitors only when the story is about traders.
+  No empty landscapes, mountains or lone figures gazing at a view.
 """
 
 CHECK_SYSTEM = """You check a lead photograph for a news site before it is published. Answer with JSON only:
@@ -160,10 +163,14 @@ does not show the scene. Small illegible texture is fine. problem names what is 
 """
 
 
-def write_brief(story: Story, client, *, notes: str = "", store=None) -> Brief:
+def write_brief(story: Story, client, *, notes: str = "", avoid=(), store=None) -> Brief:
     user = (f"Topic: {story.topic}\nTitle: {story.title}\nExcerpt: {story.excerpt}\nKey points:\n"
             + "\n".join(f"- {t}" for t in story.takeaways)
             + (f"\nStory:\n{story.body[:6000]}" if story.body else ""))
+    if avoid:
+        # The scenes of the host's latest pictures: the new ones must not repeat their setting or main object.
+        user += ("\nRecent lead pictures on this site (pick a clearly different setting and main object):\n"
+                 + "\n".join(f"- {a}" for a in avoid))
     system = BRIEF_SYSTEM + (f"\n{notes}\n" if notes else "")
     result = client.generate(system, user, json_output=True, temperature=0.6, max_output_tokens=1200,
                              store=store, prompt_version=PROMPT_VERSION, label=f"brief:{story.slug}")
@@ -335,14 +342,19 @@ def plate(photo: Image.Image, brief: Brief, topic: str, theme: Theme) -> Image.I
 
 
 def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: str | None = None,
-              allowed=LOOKS, cache_dir=None, store=None, tries: int = 3) -> Hero | None:
-    """The whole chain for one story. None when no acceptable picture came back; the caller keeps its own."""
+              allowed=LOOKS, cache_dir=None, store=None, tries: int = 3, avoid=(), chooser=None) -> Hero | None:
+    """The whole chain for one story. None when no acceptable picture came back; the caller keeps its own.
+
+    ``avoid`` lists the scenes of the host's latest pictures, so a run of stories does not repeat one setting.
+    ``chooser(brief) -> look`` lets the host balance the looks (for example a plate at most every other story);
+    without it a story with a figure always gets the plate.
+    """
     try:
-        brief = write_brief(story, text, notes=style.brief_notes, store=store)
+        brief = write_brief(story, text, notes=style.brief_notes, avoid=tuple(avoid), store=store)
     except GeminiError as exc:
         logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
         return None
-    look = look or choose_look(brief, allowed)
+    look = look or (chooser(brief) if chooser else choose_look(brief, allowed))
     scene = brief.wide if look == "plate" else brief.metaphor
     if not scene:
         return None
