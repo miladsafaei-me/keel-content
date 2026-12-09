@@ -337,7 +337,11 @@ def plate(photo: Image.Image, brief: Brief, topic: str, theme: Theme) -> Image.I
 def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: str | None = None,
               allowed=LOOKS, cache_dir=None, store=None, tries: int = 3) -> Hero | None:
     """The whole chain for one story. None when no acceptable picture came back; the caller keeps its own."""
-    brief = write_brief(story, text, notes=style.brief_notes, store=store)
+    try:
+        brief = write_brief(story, text, notes=style.brief_notes, store=store)
+    except GeminiError as exc:
+        logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
+        return None
     look = look or choose_look(brief, allowed)
     scene = brief.wide if look == "plate" else brief.metaphor
     if not scene:

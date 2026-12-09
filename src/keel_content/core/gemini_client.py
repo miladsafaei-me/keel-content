@@ -119,7 +119,7 @@ class GeminiClient:
                     return json.load(resp)
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:300].decode("utf-8", "replace")
-                if exc.code == 429:
+                if exc.code in (402, 429):  # 402: the prepaid credit of the key is used up
                     raise GeminiError("quota", detail) from exc
                 if exc.code in (401, 403):
                     raise GeminiError("auth", detail) from exc
