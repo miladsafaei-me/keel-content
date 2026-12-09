@@ -28,6 +28,7 @@ Four steps per story, every model call through ``core.gemini_client``:
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import json
 import logging
 import re
@@ -40,7 +41,7 @@ from ..core.gemini_client import GeminiError
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "photo-hero-v2"
+PROMPT_VERSION = "photo-hero-v3"
 
 #: Said before every scene, whatever the host's style: the words a lead picture must never carry.
 RULES = ("Photorealistic photograph, 16:9 landscape. Absolutely no text, letters, numbers, signage, logos, "
@@ -152,6 +153,7 @@ Both scenes must read at a glance as being about this story's own event, not as 
   people at work. Vary the setting, the scale (macro close-up, desk, room, street, aerial), the time of day and
   the light from story to story. Server rooms and data centres only when the story is about infrastructure
   itself (validators, nodes, an outage). Trading desks with monitors only when the story is about traders.
+  A coin lying on a table or desk is a last resort: use it only when nothing in the story can be photographed.
   No empty landscapes, mountains or lone figures gazing at a view.
 """
 
@@ -200,6 +202,15 @@ def _in_source(figure: str, source: str) -> bool:
         return False
     word = {"K": "thousand", "M": "million", "B": "billion"}[m.group(2)]
     return f"{m.group(1)} {word}" in source
+
+
+def _repeats(brief: Brief, avoid, threshold: float = 0.5) -> bool:
+    """True when either scene of the brief reads like one of the recent scenes."""
+    for scene in (brief.metaphor, brief.wide):
+        for old in avoid:
+            if scene and old and difflib.SequenceMatcher(None, scene.lower(), old.lower()).ratio() >= threshold:
+                return True
+    return False
 
 
 def choose_look(brief: Brief, allowed=LOOKS) -> str:
@@ -354,6 +365,15 @@ def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: st
     except GeminiError as exc:
         logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
         return None
+    if avoid and _repeats(brief, avoid):
+        # The cheap model sometimes hands back a recent scene anyway: ask once more, naming what to leave out.
+        try:
+            again = write_brief(story, text, notes=style.brief_notes + "\nDo not reuse any of the recent scenes, "
+                                "not even reworded.", avoid=tuple(avoid), store=None)
+            if not _repeats(again, avoid):
+                brief = again
+        except GeminiError:
+            pass
     look = look or (chooser(brief) if chooser else choose_look(brief, allowed))
     scene = brief.wide if look == "plate" else brief.metaphor
     if not scene:
