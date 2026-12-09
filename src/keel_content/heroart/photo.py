@@ -182,6 +182,11 @@ def write_brief(story: Story, client, *, notes: str = "", avoid=(), store=None) 
     # The figure is drawn on the picture as a fact, so it must be the story's own, character for character.
     if brief.figure and (not _in_source(brief.figure, source) or len(brief.figure) > 9):
         brief.figure = ""
+    # "$1.34" read from "$1.34 billion" would print a wrong number: carry the scale word over as K, M, B or T.
+    if brief.figure and brief.figure[-1].isdigit():
+        scale = re.search(re.escape(brief.figure) + r"\s+(thousand|million|billion|trillion)\b", source)
+        if scale:
+            brief.figure += {"thousand": "K", "million": "M", "billion": "B", "trillion": "T"}[scale.group(1)]
     if brief.delta and brief.delta not in source:
         brief.delta = ""
     if brief.unit and (len(brief.unit) > 5 or brief.unit not in source or brief.figure.startswith(("$", "€", "£"))
@@ -197,10 +202,10 @@ def _in_source(figure: str, source: str) -> bool:
     """True when the story writes this figure, allowing "$399.1M" for "$399.1 million" and the like."""
     if figure in source:
         return True
-    m = re.fullmatch(r"([$€£]?[\d.,]+)\s*([KMB])", figure)
+    m = re.fullmatch(r"([$€£]?[\d.,]+)\s*([KMBT])", figure)
     if not m:
         return False
-    word = {"K": "thousand", "M": "million", "B": "billion"}[m.group(2)]
+    word = {"K": "thousand", "M": "million", "B": "billion", "T": "trillion"}[m.group(2)]
     return f"{m.group(1)} {word}" in source
 
 
