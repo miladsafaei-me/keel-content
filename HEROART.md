@@ -538,3 +538,37 @@ values are statements rather than names, and do not accept a later column whose 
 repeat (a ratings column reads short and label-shaped and says nothing — "High, Medium,
 High, High" is four labels and one fact). When no column names anything, leave
 `Subject.named` false and let the selector route the post to a typographic motif.
+
+## Photo heroes (`heroart.photo`, since 0.20.0)
+
+The vector directions above draw from what a post compares. A news site also wants photographs, so
+`heroart.photo` adds a photoreal tier: an image model shoots the scene, a text model writes the brief and checks
+the picture, and Pillow lays the story's own figure over it. No browser is needed.
+
+Two looks, approved for KriptoTech on 2026-12-09 (board options 15 and 16):
+
+| Look | What it is | When |
+|---|---|---|
+| `cinematic` | One cinematic photograph of a visual metaphor for the story, full frame, no words | Default without a figure |
+| `plate` | A wide photograph under a fade in the host's ground colour, with topic, figure and caption | The story has one clear headline number |
+
+The chain per story is `write_brief`, then `shoot`, then `inspect`, then `compose`, all in `make_hero`:
+
+- **The brief.** A cheap text model reads title, excerpt, takeaways and body, and returns the figure, caption and two scenes as JSON. The figure is kept only when the story writes it (`$399.1M` also matches `$399.1 million`). Nothing is invented.
+- **The shot.** Every prompt starts with `RULES`: no text, logos, brand marks or recognisable people. The host's `Style` adds its photographic language.
+- **The check.** The text model looks at the picture and rejects words, logos or a wrong coin symbol. A rejected picture is shot again, three takes at most. After that `make_hero` returns None and the host keeps its own picture.
+- **Compose.** The picture is cover-cropped to `Theme.size`. A host whose pages crop the lead picture to square boxes sets `text_left=SQUARE_SAFE`, so the words survive every centred crop.
+
+Every call goes through `core.gemini_client`: `generate(..., images=[...])` for the vision check and
+`generate_image(...)` for the shot. Both log tokens and dollars. Shots are cached by prompt in a folder, and briefs
+and checks in a `DirStore`. Cost measured on 2026-12-09 with `gemini-3.1-flash-image` at 2K and
+`gemini-3.5-flash-lite`: about $0.13 per accepted picture.
+
+```python
+from keel_content.heroart.photo import SQUARE_SAFE, DirStore, Story, Style, Theme, make_hero
+hero = make_hero(Story(slug, title, topic, excerpt, takeaways), style=STYLE, theme=THEME,
+                 text=GeminiClient(model="gemini-3.5-flash-lite"), image=GeminiClient(model="gemini-3.1-flash-image"),
+                 cache_dir=work / "shots", store=DirStore(work / "answers"))
+```
+
+The reference host is KriptoTech: `backend/kriptotech/newsroom/hero_art.py` and `krt_hero_art`.

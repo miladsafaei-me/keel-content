@@ -34,6 +34,7 @@ Every failure is one ``GeminiError`` with a ``kind`` the caller can fall back on
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -67,6 +68,14 @@ class GeminiResult:
     sources: list = field(default_factory=list)
 
 
+def _mime(data: bytes) -> str:
+    if data[:4] == b"\x89PNG":
+        return "image/png"
+    if data[:4] == b"RIFF":
+        return "image/webp"
+    return "image/jpeg"
+
+
 def cache_key(**parts) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -82,7 +91,7 @@ class GeminiClient:
         self.retries = retries
 
     def _body(self, system: str, user: str, json_output: bool, temperature: float, max_output_tokens: int,
-              grounding: bool = False) -> dict:
+              grounding: bool = False, images: list | None = None) -> dict:
         config = {"temperature": temperature, "maxOutputTokens": max_output_tokens}
         if json_output:
             config["responseMimeType"] = "application/json"
@@ -90,7 +99,10 @@ class GeminiClient:
             config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         # Stable first (system), volatile last (user): the order the prompt cache needs.
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "contents": [{"role": "user", "parts": [
+                    *({"inlineData": {"mimeType": _mime(img), "data": base64.b64encode(img).decode()}}
+                      for img in images or ()),
+                    {"text": user}]}],
                 "generationConfig": config}
         if grounding:
             body["tools"] = [{"google_search": {}}]
@@ -127,13 +139,14 @@ class GeminiClient:
 
     def generate(self, system: str, user: str, *, json_output: bool = False, temperature: float = 0.4,
                  max_output_tokens: int = 2048, store=None, prompt_version: str = "", refresh: bool = False,
-                 label: str = "", grounding: bool = False) -> GeminiResult:
+                 label: str = "", grounding: bool = False, images: list | None = None) -> GeminiResult:
         if not self.api_key:
             raise GeminiError("no_key")
         key = cache_key(provider="gemini", model=self.model, system=system, user=user, json=json_output,
                         temperature=temperature, max_output_tokens=max_output_tokens,
                         thinking=self.thinking_level, prompt_version=prompt_version,
-                        **({"grounding": True} if grounding else {}))
+                        **({"grounding": True} if grounding else {}),
+                        **({"images": [hashlib.sha256(i).hexdigest() for i in images]} if images else {}))
         if store is not None and not refresh:
             hit = store.get(key)
             if hit:
@@ -142,7 +155,7 @@ class GeminiClient:
                                     model_version=hit.get("model_version", ""), usage={}, cache_hit=True,
                                     sources=hit.get("sources") or [])
 
-        payload = self._post(self._body(system, user, json_output, temperature, max_output_tokens, grounding))
+        payload = self._post(self._body(system, user, json_output, temperature, max_output_tokens, grounding, images))
         candidates = payload.get("candidates") or []
         if not candidates:
             raise GeminiError("blocked", str(payload.get("promptFeedback", ""))[:200])
@@ -182,3 +195,51 @@ class GeminiClient:
                             "prompt_version": prompt_version, "usage": usage, "cost_usd": cost,
                             "sources": sources})
         return result
+
+    def generate_image(self, prompt: str, *, aspect_ratio: str = "16:9", image_size: str = "1K", cache_dir=None,
+                       refresh: bool = False, label: str = "") -> bytes:
+        """One picture from an image model (``self.model`` must be one, e.g. ``gemini-3.1-flash-image``).
+
+        The response cache is a folder: ``cache_dir/<key>.<ext>``, keyed like ``generate`` on model, prompt,
+        ratio and size, so a re-run of the same prompt costs nothing. ``price_per_mtok`` is read as
+        (input, image output) per million tokens. Raises ``GeminiError`` like ``generate``.
+        """
+        if not self.api_key:
+            raise GeminiError("no_key")
+        key = cache_key(provider="gemini-image", model=self.model, prompt=prompt, ratio=aspect_ratio,
+                        size=image_size)
+        if cache_dir is not None and not refresh:
+            from pathlib import Path
+
+            for hit in Path(cache_dir).glob(key + ".*"):
+                logger.info("gemini-image %s model=%s cache_hit=1", label, self.model)
+                return hit.read_bytes()
+        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"responseModalities": ["IMAGE"],
+                                     "imageConfig": {"aspectRatio": aspect_ratio, "imageSize": image_size}}}
+        payload = self._post(body)
+        candidates = payload.get("candidates") or []
+        if not candidates:
+            raise GeminiError("blocked", str(payload.get("promptFeedback", ""))[:200])
+        data = None
+        for part in (candidates[0].get("content") or {}).get("parts", []):
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                data = base64.b64decode(inline["data"])
+                break
+        if data is None:
+            raise GeminiError("blocked", candidates[0].get("finishReason", "no image"))
+        meta = payload.get("usageMetadata") or {}
+        price_in, price_out = self.price_per_mtok
+        cost = (meta.get("promptTokenCount", 0) * price_in + meta.get("candidatesTokenCount", 0) * price_out) / 1_000_000
+        logger.info("gemini-image %s model=%s version=%s input=%s output=%s cost_usd=%.5f cache_hit=0", label,
+                    self.model, payload.get("modelVersion", ""), meta.get("promptTokenCount", 0),
+                    meta.get("candidatesTokenCount", 0), cost)
+        if cache_dir is not None:
+            from pathlib import Path
+
+            folder = Path(cache_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            ext = {"image/png": "png", "image/webp": "webp"}.get(_mime(data), "jpg")
+            (folder / f"{key}.{ext}").write_bytes(data)
+        return data
