@@ -41,7 +41,7 @@ from ..core.gemini_client import GeminiError
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "photo-hero-v3"
+PROMPT_VERSION = "photo-hero-v4"
 
 #: Said before every scene, whatever the host's style: the words a lead picture must never carry.
 RULES = ("Photorealistic photograph, 16:9 landscape. Absolutely no text, letters, numbers, signage, logos, "
@@ -71,6 +71,12 @@ class Style:
     plate: str
     #: Extra guidance for the brief writer, e.g. which coin symbols are allowed.
     brief_notes: str = ""
+    #: The host's visual vocabulary: topic name to the subjects a reader recognises at a glance as that topic
+    #: (for a crypto site: a bitcoin coin, a mining rig, a hardware wallet...). With anchors set, every scene is
+    #: built around one of them and the check rejects a picture whose subject a reader would not recognise.
+    anchors: dict = dataclasses.field(default_factory=dict)
+    #: What a reader must recognise the picture as being about, for the check (for example "cryptocurrency").
+    field: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,6 +106,7 @@ SQUARE_SAFE = (1200 - 675) / 2 + 34
 
 @dataclasses.dataclass
 class Brief:
+    anchor: str = ""
     figure: str = ""
     unit: str = ""
     move: str = ""
@@ -133,7 +140,8 @@ class DirStore:
 
 
 BRIEF_SYSTEM = """You brief the photographer of a news magazine. You read one story and answer with JSON only:
-{"figure": str, "unit": str, "move": "up"|"down"|"", "delta": str, "caption": str, "metaphor": str, "wide": str}
+{"anchor": str, "figure": str, "unit": str, "move": "up"|"down"|"", "delta": str, "caption": str, "metaphor": str,
+ "wide": str}
 
 figure: the story's single headline number, copied exactly as the story writes it (for example "$41,666",
   "$399.1M", "666K", "Dec 31", "32%"). At most 9 characters. Empty when the story has no one clear number.
@@ -142,19 +150,26 @@ move: "down" or "up" only when the story is about the price of an asset moving t
 delta: the percentage of that price move as the story writes it (for example "32.17%"), else empty.
 caption: one plain sentence, at most 80 characters, that says what the figure is. Only facts in the story.
   When there is no figure, the caption says what happened.
-metaphor: one sentence describing a single photographable scene that is a strong visual metaphor for the
+metaphor: one sentence describing a single photographable scene, built around the anchor when one is asked
+  for, that is a strong visual metaphor for the
   story, cinematic and specific (objects, place, light). No words, signs, screens with text, logos or brand
   names. No real or recognisable people; people may appear only as anonymous silhouettes or from behind.
 wide: one sentence describing a calm, atmospheric scene about the story's own subject, with that subject in the
   right third of the frame and dark, quiet negative space in the left third. Same restrictions as metaphor.
-Both scenes must read at a glance as being about this story's own event, not as a generic mood picture.
-  Start from what actually happened (a hack, a court ruling, an outflow, a hard fork, an account closure, a
-  liquidation, a new listing) and photograph that event's own physical world: its place, its objects, its
-  people at work. Vary the setting, the scale (macro close-up, desk, room, street, aerial), the time of day and
-  the light from story to story. Server rooms and data centres only when the story is about infrastructure
-  itself (validators, nodes, an outage). Trading desks with monitors only when the story is about traders.
-  A coin lying on a table or desk is a last resort: use it only when nothing in the story can be photographed.
-  No empty landscapes, mountains or lone figures gazing at a view.
+Both scenes must read at a glance as being about this story's subject, not as a generic mood picture. A
+  reader who sees only the picture must be able to name the subject. Build each scene around a recognisable
+  thing of the story's own world and show what happened to it (falling, locked, cracked, stamped, flooded with
+  light). Vary the setting, the scale (macro close-up, desk, room, street, aerial), the time of day and the light
+  from story to story. Never an unrelated object standing in for the subject (a bell, a broom, a ledger, a
+  valve), never an empty room, landscape or lone figure gazing at a view.
+"""
+
+ANCHOR_RULES = """
+anchor: the one subject from the list below that this picture is built around; copy it as written. Both scenes
+  must show it as the clear main subject, large and in focus, so a reader knows at a glance what the story is
+  about. A metaphor is welcome only as what happens to the anchor (a gavel coming down on the coin, a chain
+  snapping around the hardware wallet), never instead of it. Prefer an anchor the recent pictures did not use.
+Anchors for this story's topic:
 """
 
 CHECK_SYSTEM = """You check a lead photograph for a news site before it is published. Answer with JSON only:
@@ -165,16 +180,19 @@ does not show the scene. Small illegible texture is fine. problem names what is 
 """
 
 
-def write_brief(story: Story, client, *, notes: str = "", avoid=(), store=None) -> Brief:
+def write_brief(story: Story, client, *, notes: str = "", avoid=(), anchors=(), store=None) -> Brief:
     user = (f"Topic: {story.topic}\nTitle: {story.title}\nExcerpt: {story.excerpt}\nKey points:\n"
             + "\n".join(f"- {t}" for t in story.takeaways)
             + (f"\nStory:\n{story.body[:6000]}" if story.body else ""))
     if avoid:
         # The scenes of the host's latest pictures: the new ones must not repeat their setting or main object.
-        user += ("\nRecent lead pictures on this site (pick a clearly different setting and main object):\n"
+        user += ("\nRecent lead pictures on this site (use a different setting and composition; reuse an anchor only in a "
+                 "clearly different setting):\n"
                  + "\n".join(f"- {a}" for a in avoid))
     system = BRIEF_SYSTEM + (f"\n{notes}\n" if notes else "")
-    result = client.generate(system, user, json_output=True, temperature=0.6, max_output_tokens=1200,
+    if anchors:
+        system += ANCHOR_RULES + "\n".join(f"- {a}" for a in anchors) + "\n"
+    result = client.generate(system, user, json_output=True, temperature=0.6, max_output_tokens=4000,
                              store=store, prompt_version=PROMPT_VERSION, label=f"brief:{story.slug}")
     data = result.data if isinstance(result.data, dict) else {}
     brief = Brief(**{f.name: str(data.get(f.name) or "").strip() for f in dataclasses.fields(Brief)})
@@ -234,13 +252,17 @@ def shoot(brief: Brief, look: str, style: Style, client, *, cache_dir=None, atte
                                  label=f"shoot:{look}")
 
 
-def inspect(picture: bytes, scene: str, client, *, store=None) -> tuple[bool, str]:
+def inspect(picture: bytes, scene: str, client, *, field: str = "", store=None) -> tuple[bool, str]:
     small = Image.open(BytesIO(picture)).convert("RGB")
     small.thumbnail((1024, 1024))
     buf = BytesIO()
     small.save(buf, "JPEG", quality=85)
-    result = client.generate(CHECK_SYSTEM, f"The scene asked for: {scene}", json_output=True, temperature=0.0,
-                             max_output_tokens=400, store=store, prompt_version=PROMPT_VERSION,
+    system = CHECK_SYSTEM
+    if field:
+        system += (f"ok is also false when a reader glancing at the picture would not see that it is about {field}: "
+                   "the scene's main subject must be plainly visible and recognisable.\n")
+    result = client.generate(system, f"The scene asked for: {scene}", json_output=True, temperature=0.0,
+                             max_output_tokens=2000, store=store, prompt_version=PROMPT_VERSION,
                              images=[buf.getvalue()], label="inspect")
     data = result.data if isinstance(result.data, dict) else {}
     return bool(data.get("ok")), str(data.get("problem") or "")
@@ -366,7 +388,8 @@ def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: st
     without it a story with a figure always gets the plate.
     """
     try:
-        brief = write_brief(story, text, notes=style.brief_notes, avoid=tuple(avoid), store=store)
+        anchors = style.anchors.get(story.topic) or style.anchors.get("*") or ()
+        brief = write_brief(story, text, notes=style.brief_notes, avoid=tuple(avoid), anchors=anchors, store=store)
     except GeminiError as exc:
         logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
         return None
@@ -374,7 +397,7 @@ def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: st
         # The cheap model sometimes hands back a recent scene anyway: ask once more, naming what to leave out.
         try:
             again = write_brief(story, text, notes=style.brief_notes + "\nDo not reuse any of the recent scenes, "
-                                "not even reworded.", avoid=tuple(avoid), store=None)
+                                "not even reworded.", avoid=tuple(avoid), anchors=anchors, store=None)
             if not _repeats(again, avoid):
                 brief = again
         except GeminiError:
@@ -386,7 +409,7 @@ def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: st
     for attempt in range(tries):
         try:
             picture = shoot(brief, look, style, image, cache_dir=cache_dir, attempt=attempt)
-            ok, problem = inspect(picture, scene, text, store=store)
+            ok, problem = inspect(picture, scene, text, field=style.field, store=store)
         except GeminiError as exc:
             logger.warning("photo hero %s: %s", story.slug, exc)
             if exc.kind in ("no_key", "auth", "quota"):
