@@ -77,6 +77,9 @@ class Style:
     anchors: dict = dataclasses.field(default_factory=dict)
     #: What a reader must recognise the picture as being about, for the check (for example "cryptocurrency").
     field: str = ""
+    #: Marks the check must accept although they read as symbols, for example "the bitcoin B symbol on a bitcoin
+    #: coin". Without this the check model tends to call any coin symbol a logo and reject the picture.
+    allowed_marks: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -252,7 +255,8 @@ def shoot(brief: Brief, look: str, style: Style, client, *, cache_dir=None, atte
                                  label=f"shoot:{look}")
 
 
-def inspect(picture: bytes, scene: str, client, *, field: str = "", store=None) -> tuple[bool, str]:
+def inspect(picture: bytes, scene: str, client, *, field: str = "", allowed_marks: str = "",
+            store=None) -> tuple[bool, str]:
     small = Image.open(BytesIO(picture)).convert("RGB")
     small.thumbnail((1024, 1024))
     buf = BytesIO()
@@ -261,6 +265,8 @@ def inspect(picture: bytes, scene: str, client, *, field: str = "", store=None) 
     if field:
         system += (f"ok is also false when a reader glancing at the picture would not see that it is about {field}: "
                    "the scene's main subject must be plainly visible and recognisable.\n")
+    if allowed_marks:
+        system += (f"These marks are allowed, are not logos or text, and are never a reason to reject: {allowed_marks}.\n")
     result = client.generate(system, f"The scene asked for: {scene}", json_output=True, temperature=0.0,
                              max_output_tokens=2000, store=store, prompt_version=PROMPT_VERSION,
                              images=[buf.getvalue()], label="inspect")
@@ -409,7 +415,8 @@ def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: st
     for attempt in range(tries):
         try:
             picture = shoot(brief, look, style, image, cache_dir=cache_dir, attempt=attempt)
-            ok, problem = inspect(picture, scene, text, field=style.field, store=store)
+            ok, problem = inspect(picture, scene, text, field=style.field, allowed_marks=style.allowed_marks,
+                                  store=store)
         except GeminiError as exc:
             logger.warning("photo hero %s: %s", story.slug, exc)
             if exc.kind in ("no_key", "auth", "quota"):
