@@ -11,14 +11,18 @@ Two looks, both proven on the KriptoTech board (2026-12-09), and a host may use 
 * ``plate``: a wide atmospheric photograph with calm dark space on the left, under a fade in the host's ground
   colour, with the story's topic, headline figure and one-line caption drawn on it in the host's own fonts.
 
-Four steps per story, every model call through ``core.gemini_client``:
+Five steps per story, cheapest first, every model call through ``core.gemini_client``:
 
-1. ``write_brief``: a cheap text model reads the story and returns the figure, the caption and two scene
+1. ``write_brief``: a text model reads the story and returns the anchor, the figure, the caption and two scene
    descriptions as JSON. The figure is kept only if it appears verbatim in the story: nothing is invented.
-2. ``shoot``: the image model draws the scene for the chosen look (cached by prompt on disk).
-3. ``inspect``: the text model looks at the picture and rejects any words, logos or a wrong coin symbol;
-   a rejected picture is shot again, twice at most, then the story keeps the picture it had.
-4. ``compose``: the photograph is cropped to the lead size and, for ``plate``, the overlay is drawn with
+2. ``lint_scene``: free rules on the scene text. A scene that names a thing carrying writing (a screen, a
+   document, a sign) or does not name its anchor is rewritten once, before any picture is paid for.
+3. ``shoot``: the image model draws the scene for the chosen look (cached by prompt on disk). The prompt says the
+   subject first, then the host's style, then the rules, because image models weigh the start most.
+4. ``inspect``: the text model looks at the picture and reports facts as booleans (text, logo, real person, wrong
+   symbol, broken render, subject visible); ``verdict`` decides in code. A rejected picture is shot once more
+   with a fix for what was wrong (``TAKES`` = 2), then the story keeps the picture it had.
+5. ``compose``: the photograph is cropped to the lead size and, for ``plate``, the overlay is drawn with
    Pillow. No browser is needed, so a plain Python image runs it.
 
     hero = photo.make_hero(story, look="plate", theme=THEME, style=STYLE, text=lite, image=nb2,
@@ -41,11 +45,16 @@ from ..core.gemini_client import GeminiError
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "photo-hero-v4"
+PROMPT_VERSION = "photo-hero-v5"
 
-#: Said before every scene, whatever the host's style: the words a lead picture must never carry.
-RULES = ("Photorealistic photograph, 16:9 landscape. Absolutely no text, letters, numbers, signage, logos, "
-         "brand marks or watermarks anywhere in the frame. No real company branding, no recognisable real person. ")
+#: Said after every scene and style: the things a lead picture must never carry. It closes the prompt, because an
+#: image model weighs the start of a prompt most and the start belongs to the subject.
+RULES = ("Every surface is blank: no text, letters, numbers, signage, logos, brand marks or watermarks anywhere. "
+         "No recognisable real person; people only as small anonymous figures or from behind.")
+
+#: How many pictures one story may cost. The second take carries a fix for what the first got wrong; a third rarely
+#: succeeds where two failed (measured on KriptoTech, 2026-12-10), so the host keeps its old picture instead.
+TAKES = 2
 
 LOOKS = ("cinematic", "plate")
 
@@ -153,34 +162,68 @@ move: "down" or "up" only when the story is about the price of an asset moving t
 delta: the percentage of that price move as the story writes it (for example "32.17%"), else empty.
 caption: one plain sentence, at most 80 characters, that says what the figure is. Only facts in the story.
   When there is no figure, the caption says what happened.
-metaphor: one sentence describing a single photographable scene, built around the anchor when one is asked
-  for, that is a strong visual metaphor for the
-  story, cinematic and specific (objects, place, light). No words, signs, screens with text, logos or brand
-  names. No real or recognisable people; people may appear only as anonymous silhouettes or from behind.
-wide: one sentence describing a calm, atmospheric scene about the story's own subject, with that subject in the
-  right third of the frame and dark, quiet negative space in the left third. Same restrictions as metaphor.
-Both scenes must read at a glance as being about this story's subject, not as a generic mood picture. A
-  reader who sees only the picture must be able to name the subject. Build each scene around a recognisable
-  thing of the story's own world and show what happened to it (falling, locked, cracked, stamped, flooded with
-  light). Vary the setting, the scale (macro close-up, desk, room, street, aerial), the time of day and the light
-  from story to story. Never an unrelated object standing in for the subject (a bell, a broom, a ledger, a
-  valve), never an empty room, landscape or lone figure gazing at a view.
+metaphor: one sentence for a single photographable scene that is a strong visual metaphor for the story. It
+  starts with the main subject (the anchor when one is asked for), then what happens to it, then the place and
+  the light. Specific and concrete: real objects, one action, one place.
+wide: one sentence for a calm scene about the story's own subject, written the same way (subject first, then
+  what happens to it, then the place). The subject stands in the right third of the frame; the left two thirds
+  stay plain and quiet (sky, wall, water, mist), because words are laid over them.
+Both scenes: a reader who sees only the picture must be able to name the subject. Show what happened to it
+  (falling, locked, cracked, stamped, flooded with light). Vary the setting, the scale (macro, desk, room, street,
+  aerial) and the light from story to story. Never an unrelated object standing in for the subject (a bell, a
+  broom, a ledger, a valve), never an empty room or a lone figure gazing at a view.
+  Never anything that carries writing: no screens, monitors, phones showing anything, papers, documents, books,
+  newspapers, calendars, signs, labels, banners, posters, maps or price tickers. No brand names.
 """
 
 ANCHOR_RULES = """
-anchor: the one subject from the list below that this picture is built around; copy it as written. Both scenes
-  must show it as the clear main subject, large and in focus, so a reader knows at a glance what the story is
-  about. A metaphor is welcome only as what happens to the anchor (a gavel coming down on the coin, a chain
-  snapping around the hardware wallet), never instead of it. Prefer an anchor the recent pictures did not use.
+anchor: the one subject from the list below that this picture is built around; copy it exactly as written. Both
+  scenes start with it and show it as the clear main subject, large and in focus, so a reader knows at a glance
+  what the story is about. A metaphor is welcome only as what happens to the anchor (a gavel coming down on the
+  coin, a chain snapping around the hardware wallet), never instead of it. Prefer an anchor the recent pictures
+  did not use.
 Anchors for this story's topic:
 """
 
-CHECK_SYSTEM = """You check a lead photograph for a news site before it is published. Answer with JSON only:
-{"ok": bool, "problem": str}
-ok is false when the picture shows any readable text, letters, digits, signage, a logo or a brand mark, a
-recognisable real person, a cryptocurrency symbol other than the one the scene asks for, or when it plainly
-does not show the scene. Small illegible texture is fine. problem names what is wrong in a few words.
+CHECK_SYSTEM = """You inspect a generated photograph before a news site publishes it. Report what you see, as
+JSON only:
+{"text": bool, "logo": bool, "real_person": bool, "wrong_symbol": bool, "deformed": bool, "subject_visible": bool,
+ "subject_left": number}
+text: readable letters, words or digits anywhere (illegible texture and blur do not count).
+logo: a company, exchange or brand logo or mark.
+real_person: a face a reader could recognise as a real, specific person.
+wrong_symbol: a currency or crypto symbol that is not in the allowed list below.
+deformed: a plainly broken render: melted or merged objects, extra fingers or limbs, warped faces.
+subject_visible: the named subject is in the picture, large and plainly recognisable.
+subject_left: where the main subject's leftmost edge is (the object and anything it rests on that stands out
+  from the background), as a fraction of the image width from 0 (left edge) to 1 (right edge).
 """
+
+#: Words in a scene that make the image model draw writing; a scene carrying one is rewritten before any shot.
+WRITING = re.compile(r"\b(screens?|monitors?|displays?|phones? showing|tablets?|laptops?|paperwork|documents?|"
+                     r"books?|newspapers?|calendars?|(?<!dollar )signs?|signage|labels?|banners?|posters?|maps?|"
+                     r"tickers?|headlines?|letters?|words?|logos?|charts? with|receipts?|contracts?|"
+                     r"certificates?|plaques?|sheets? of paper)\b", re.I)
+
+#: Words too general to prove a scene shows its anchor.
+_PLAIN = {"with", "the", "and", "glowing", "polished", "small", "large", "plain", "solid", "gold", "golden",
+          "silver", "translucent", "neat", "row", "stack", "pile", "cluster", "beside", "under", "over", "its"}
+
+
+def lint_scene(scene: str, anchor: str = "") -> str:
+    """Free, before any picture is paid for: what is wrong with a scene, or "" when it may be shot."""
+    if not scene:
+        return "no scene"
+    for hit in WRITING.finditer(scene):
+        # "a coin with no letters" asks for the right thing; only a thing that is there counts.
+        if not re.search(r"\b(no|without|free of)\s+(\w+\s+){0,2}$", scene[:hit.start()], re.I):
+            return f"carries writing ({hit.group(0)})"
+    if anchor:
+        nouns = {w.rstrip("s") for w in re.findall(r"[a-z]{4,}", anchor.lower()) if w not in _PLAIN}
+        words = {w.rstrip("s") for w in re.findall(r"[a-z]{4,}", scene.lower())}
+        if nouns and not nouns & words:
+            return f"does not show the anchor ({anchor})"
+    return ""
 
 
 def write_brief(story: Story, client, *, notes: str = "", avoid=(), anchors=(), store=None) -> Brief:
@@ -231,10 +274,17 @@ def _in_source(figure: str, source: str) -> bool:
 
 
 def _repeats(brief: Brief, avoid, threshold: float = 0.5) -> bool:
-    """True when either scene of the brief reads like one of the recent scenes."""
+    """True when either scene of the brief reads like one of the recent scenes.
+
+    Scenes start with their anchor, so the anchor's own words are taken out first: two pictures of the same coin
+    in different places are not a repeat."""
+    def bare(text: str) -> str:
+        text = text.lower()
+        return text.replace(brief.anchor.lower(), "") if brief.anchor else text
+
     for scene in (brief.metaphor, brief.wide):
         for old in avoid:
-            if scene and old and difflib.SequenceMatcher(None, scene.lower(), old.lower()).ratio() >= threshold:
+            if scene and old and difflib.SequenceMatcher(None, bare(scene), bare(old)).ratio() >= threshold:
                 return True
     return False
 
@@ -246,32 +296,87 @@ def choose_look(brief: Brief, allowed=LOOKS) -> str:
     return "cinematic" if "cinematic" in allowed else allowed[0]
 
 
-def shoot(brief: Brief, look: str, style: Style, client, *, cache_dir=None, attempt: int = 0) -> bytes:
+#: What the second take adds, by what the first got wrong.
+FIXES = {
+    "text": "Every object is smooth and unmarked; coins carry only their one allowed symbol and no lettering.",
+    "logo": "No brand marks on any object.",
+    "real_person": "No people at all.",
+    "wrong_symbol": "Coins carry only the allowed symbol, every other coin is blank.",
+    "deformed": "Simple, clean shapes, every object whole and physically correct.",
+    "subject_visible": "The main subject is large, sharp and in the foreground, filling about a third of the frame.",
+    "subject_left": "The whole subject stands inside the right third; the left two thirds are plain, empty background.",
+}
+
+
+def shoot_prompt(brief: Brief, look: str, style: Style, fix: str = "") -> str:
     scene = brief.wide if look == "plate" else brief.metaphor
-    prompt = RULES + (style.plate if look == "plate" else style.cinematic) + " Scene: " + scene
-    if attempt:
-        prompt += f" (take {attempt + 1})"
-    return client.generate_image(prompt, aspect_ratio="16:9", image_size="2K", cache_dir=cache_dir,
-                                 label=f"shoot:{look}")
+    look_style = style.plate if look == "plate" else style.cinematic
+    return (scene.rstrip(". ") + ". " + (fix + " " if fix else "") + look_style.strip() + " "
+            + "Photograph, 16:9 landscape. " + RULES)
 
 
-def inspect(picture: bytes, scene: str, client, *, field: str = "", allowed_marks: str = "",
-            store=None) -> tuple[bool, str]:
+def shoot(brief: Brief, look: str, style: Style, client, *, cache_dir=None, fix: str = "") -> bytes:
+    return client.generate_image(shoot_prompt(brief, look, style, fix), aspect_ratio="16:9", image_size="2K",
+                                 cache_dir=cache_dir, label=f"shoot:{look}")
+
+
+def inspect(picture: bytes, subject: str, client, *, allowed_marks: str = "", store=None) -> dict:
+    """What the check model sees in the picture, as booleans; ``verdict`` turns them into a decision."""
     small = Image.open(BytesIO(picture)).convert("RGB")
     small.thumbnail((1024, 1024))
     buf = BytesIO()
     small.save(buf, "JPEG", quality=85)
-    system = CHECK_SYSTEM
-    if field:
-        system += (f"ok is also false when a reader glancing at the picture would not see that it is about {field}: "
-                   "the scene's main subject must be plainly visible and recognisable.\n")
-    if allowed_marks:
-        system += (f"These marks are allowed, are not logos or text, and are never a reason to reject: {allowed_marks}.\n")
-    result = client.generate(system, f"The scene asked for: {scene}", json_output=True, temperature=0.0,
+    allowed = allowed_marks or "none"
+    system = CHECK_SYSTEM + f"Allowed symbols, never counted as text, logo or wrong_symbol: {allowed}.\n"
+    result = client.generate(system, f"The named subject: {subject}", json_output=True, temperature=0.0,
                              max_output_tokens=2000, store=store, prompt_version=PROMPT_VERSION,
                              images=[buf.getvalue()], label="inspect")
     data = result.data if isinstance(result.data, dict) else {}
-    return bool(data.get("ok")), str(data.get("problem") or "")
+    facts = {k: bool(data.get(k)) for k in ("text", "logo", "real_person", "wrong_symbol", "deformed",
+                                            "subject_visible")}
+    try:
+        facts["subject_left"] = min(1.0, max(0.0, float(data.get("subject_left"))))
+    except (TypeError, ValueError):
+        facts["subject_left"] = 1.0
+    return facts
+
+
+#: How far a plate's photograph may be slid right to clear the words, as a share of the width. Further than this
+#: the subject loses too much on the right edge, so the picture is shot again instead.
+MAX_SLIDE = 0.2
+
+
+def text_edge(theme: Theme) -> float:
+    """Where the plate's words end, as a share of the width, plus a small margin."""
+    return (theme.text_left + 470 + 30) / 1200
+
+
+def verdict(facts: dict, look: str = "cinematic", theme: Theme | None = None) -> list:
+    """The defects that block publication; empty means the picture may run. On a plate the words cover the left
+    side, so a subject reaching further into it than a slide can fix is a defect there and nowhere else."""
+    bad = [k for k in ("text", "logo", "real_person", "wrong_symbol", "deformed") if facts.get(k)]
+    if not facts.get("subject_visible"):
+        bad.append("subject_visible")
+    if look == "plate" and theme is not None and text_edge(theme) - facts.get("subject_left", 1.0) > MAX_SLIDE:
+        bad.append("subject_left")
+    return bad
+
+
+def slide(frame: Image.Image, share: float, ground: str) -> Image.Image:
+    """The photograph moved right by ``share`` of its width; the strip it leaves is the plate's ground colour,
+    which the fade covers anyway."""
+    if share <= 0:
+        return frame
+    dx = round(frame.width * share)
+    out = Image.new("RGB", frame.size, _rgb(ground))
+    moved = frame.crop((0, 0, frame.width - dx, frame.height))
+    # A soft left edge, so no seam shows through the fade.
+    feather = max(1, frame.width // 12)
+    row = Image.new("L", (moved.width, 1), 255)
+    for col in range(min(feather, moved.width)):
+        row.putpixel((col, 0), round(255 * col / feather))
+    out.paste(moved, (dx, 0), row.resize(moved.size))
+    return out
 
 
 def cover(picture: bytes, size: tuple) -> Image.Image:
@@ -386,47 +491,61 @@ def plate(photo: Image.Image, brief: Brief, topic: str, theme: Theme) -> Image.I
 
 
 def make_hero(story: Story, *, style: Style, theme: Theme, text, image, look: str | None = None,
-              allowed=LOOKS, cache_dir=None, store=None, tries: int = 3, avoid=(), chooser=None) -> Hero | None:
+              allowed=LOOKS, cache_dir=None, store=None, tries: int = TAKES, avoid=(), chooser=None) -> Hero | None:
     """The whole chain for one story. None when no acceptable picture came back; the caller keeps its own.
 
-    ``avoid`` lists the scenes of the host's latest pictures, so a run of stories does not repeat one setting.
-    ``chooser(brief) -> look`` lets the host balance the looks (for example a plate at most every other story);
-    without it a story with a figure always gets the plate.
+    Order, cheapest first: the brief and its free scene lint (text calls, under a cent), then at most ``tries``
+    pictures, each inspected. ``avoid`` lists the scenes of the host's latest pictures, so a run of stories does
+    not repeat one setting. ``chooser(brief) -> look`` lets the host balance the looks; without it a story with a
+    figure always gets the plate.
     """
-    try:
-        anchors = style.anchors.get(story.topic) or style.anchors.get("*") or ()
-        brief = write_brief(story, text, notes=style.brief_notes, avoid=tuple(avoid), anchors=anchors, store=store)
-    except GeminiError as exc:
-        logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
-        return None
-    if avoid and _repeats(brief, avoid):
-        # The cheap model sometimes hands back a recent scene anyway: ask once more, naming what to leave out.
+    anchors = style.anchors.get(story.topic) or style.anchors.get("*") or ()
+    notes = style.brief_notes
+    brief = None
+    for turn in range(2):
         try:
-            again = write_brief(story, text, notes=style.brief_notes + "\nDo not reuse any of the recent scenes, "
-                                "not even reworded.", avoid=tuple(avoid), anchors=anchors, store=None)
-            if not _repeats(again, avoid):
-                brief = again
-        except GeminiError:
-            pass
+            cand = write_brief(story, text, notes=notes, avoid=tuple(avoid), anchors=anchors,
+                               store=store if turn == 0 else None)
+        except GeminiError as exc:
+            logger.warning("photo hero %s: no brief (%s)", story.slug, exc)
+            return None
+        anchor = cand.anchor if cand.anchor in anchors else ""
+        if anchors and not anchor:
+            cand.anchor = anchors[0]
+        problems = [p for p in (lint_scene(cand.metaphor, anchor), lint_scene(cand.wide, anchor)) if p]
+        if avoid and _repeats(cand, avoid):
+            problems.append("repeats a recent scene")
+        brief = cand
+        if not problems:
+            break
+        logger.info("photo hero %s: brief rewritten (%s)", story.slug, "; ".join(problems))
+        notes = (style.brief_notes + "\nYour last scenes were refused: " + "; ".join(problems)
+                 + ". Write new ones that avoid this.")
     look = look or (chooser(brief) if chooser else choose_look(brief, allowed))
+    if look not in allowed:
+        look = choose_look(brief, allowed)
     scene = brief.wide if look == "plate" else brief.metaphor
     if not scene:
         return None
+    subject = brief.anchor or scene
+    fix = ""
     for attempt in range(tries):
         try:
-            picture = shoot(brief, look, style, image, cache_dir=cache_dir, attempt=attempt)
-            ok, problem = inspect(picture, scene, text, field=style.field, allowed_marks=style.allowed_marks,
-                                  store=store)
+            picture = shoot(brief, look, style, image, cache_dir=cache_dir, fix=fix)
+            facts = inspect(picture, subject, text, allowed_marks=style.allowed_marks, store=store)
         except GeminiError as exc:
             logger.warning("photo hero %s: %s", story.slug, exc)
             if exc.kind in ("no_key", "auth", "quota"):
                 return None
             continue
-        if not ok:
-            logger.info("photo hero %s take %s rejected: %s", story.slug, attempt + 1, problem)
+        bad = verdict(facts, look, theme)
+        if bad:
+            logger.info("photo hero %s take %s rejected: %s", story.slug, attempt + 1, ", ".join(bad))
+            fix = " ".join(FIXES[b] for b in bad)
             continue
         frame = cover(picture, theme.size)
         if look == "plate":
+            frame = slide(frame, max(0.0, text_edge(theme) - facts["subject_left"]), theme.ground)
             frame = plate(frame, brief, story.topic, theme)
         return Hero(image=frame, look=look, brief=brief, attempts=attempt + 1)
     return None

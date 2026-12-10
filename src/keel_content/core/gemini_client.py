@@ -89,6 +89,10 @@ class GeminiClient:
         self.thinking_level = thinking_level
         self.price_per_mtok = price_per_mtok
         self.retries = retries
+        #: Dollars this client has spent on paid calls since it was made (cache hits cost nothing).
+        self.spent_usd = 0.0
+        #: Paid calls made, by kind ("text", "image").
+        self.calls = {"text": 0, "image": 0}
 
     def _body(self, system: str, user: str, json_output: bool, temperature: float, max_output_tokens: int,
               grounding: bool = False, images: list | None = None) -> dict:
@@ -185,6 +189,8 @@ class GeminiClient:
         price_in, price_out = self.price_per_mtok
         cost = ((usage["input"] - usage["cached"]) * price_in + usage["cached"] * price_in * 0.25
                 + (usage["output"] + usage["thinking"]) * price_out) / 1_000_000
+        self.spent_usd += cost
+        self.calls["text"] += 1
         logger.info("gemini %s model=%s version=%s input=%s cached=%s output=%s thinking=%s cost_usd=%.5f cache_hit=0",
                     label, self.model, payload.get("modelVersion", ""), usage["input"], usage["cached"],
                     usage["output"], usage["thinking"], cost)
@@ -232,6 +238,8 @@ class GeminiClient:
         meta = payload.get("usageMetadata") or {}
         price_in, price_out = self.price_per_mtok
         cost = (meta.get("promptTokenCount", 0) * price_in + meta.get("candidatesTokenCount", 0) * price_out) / 1_000_000
+        self.spent_usd += cost
+        self.calls["image"] += 1
         logger.info("gemini-image %s model=%s version=%s input=%s output=%s cost_usd=%.5f cache_hit=0", label,
                     self.model, payload.get("modelVersion", ""), meta.get("promptTokenCount", 0),
                     meta.get("candidatesTokenCount", 0), cost)
