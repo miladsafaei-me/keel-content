@@ -120,3 +120,30 @@ class RenderTests(SimpleTestCase):
 
     def test_strip_tags(self):
         self.assertEqual(strip_tags("A b. {F1, F2} C d. {F3}"), "A b. C d.")
+
+
+class DatedStateTests(SimpleTestCase):
+    """A fact true only on a date must carry the date into every sentence citing it (Aave, Kraken, 2026-12-13)."""
+
+    FACTS = {"F1": "as of 2026-12-10: Aave held 4,200 ETH [https://example.com/a]", "F2": "Aave voted [x]"}
+
+    def problems(self, sentence):
+        meta = {"title": "Aave treasury vote {F2}"}
+        return trace_problems(meta, sentence, self.FACTS)
+
+    def test_sentence_without_the_date_is_refused(self):
+        found = self.problems("Aave holds 4,200 ETH. {F1}")
+        self.assertEqual(len(found), 1)
+        self.assertIn("as of December 10", found[0])
+
+    def test_any_common_date_form_passes(self):
+        for sentence in ("Aave held 4,200 ETH as of December 10. {F1}", "On Dec. 10 Aave held 4,200 ETH. {F1}",
+                         "Aave held 4,200 ETH on 10 December. {F1}", "Aave held 4,200 ETH on 2026-12-10. {F1}"):
+            self.assertEqual(self.problems(sentence), [], sentence)
+
+    def test_a_different_day_does_not_count(self):
+        self.assertEqual(len(self.problems("Aave held 4,200 ETH on December 1. {F1}")), 1)
+        self.assertEqual(len(self.problems("Aave held 4,200 ETH on December 100. {F1}")), 1)
+
+    def test_undated_facts_are_untouched(self):
+        self.assertEqual(self.problems("Aave voted. {F2}"), [])

@@ -14,6 +14,11 @@ Free prose hides which sentence rests on what. This module makes the writer show
 * **The final file.** :func:`render_final` strips the tags and the draft-only front matter keys, so the published
   piece reads as plain prose while the draft stays as the record a copy desk and the fact-check read.
 
+* **Dated states.** A fact that holds only on a date (holdings, a queue length, a register, what a party had not
+  yet said) is written ``- [F4] as of 2026-12-10: <fact>``. A sentence that cites it must name that date (``as of
+  December 10``, ``on Dec. 10``), so it can never read as true today. This is the error an independent audit found
+  most often after the fact-check had passed the piece.
+
 A sentence with no fact behind it cannot carry a tag, so it has to go: that is the point.
 """
 from __future__ import annotations
@@ -26,6 +31,10 @@ TAG_RE = re.compile(r"[ \t]*\{\s*((?:F\d+|D)(?:\s*,\s*(?:F\d+|D))*)\s*\}")
 # piece may carry at most this many, and the copy desk and the fact-check read each one.
 MAX_DEFINITIONS = 2
 FACT_ID_RE = re.compile(r"^\s*-\s*\[(F\d+)\]\s*(.*)$")
+# A fact true only on one date: ``as of 2026-12-10: Aave held ...``.
+AS_OF_RE = re.compile(r"^\s*as of (\d{4})-(\d{2})-(\d{2})\s*:", re.I)
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
 # Front matter keys only the draft carries: which research file and section its ids point into.
 DRAFT_KEYS = ("research", "research_section")
 
@@ -119,10 +128,30 @@ def section_facts(markdown: str, section: str) -> dict[str, str]:
     return facts
 
 
+def as_of_dates(facts: dict[str, str]) -> dict[str, tuple[int, int]]:
+    """{id: (month, day)} of the facts marked ``as of <date>:``."""
+    out = {}
+    for fid, text in facts.items():
+        match = AS_OF_RE.match(text or "")
+        if match:
+            out[fid] = (int(match.group(2)), int(match.group(3)))
+    return out
+
+
+def names_date(text: str, month: int, day: int) -> bool:
+    """Whether ``text`` names the day: ``December 10``, ``Dec. 10``, ``10 December`` or ``2026-12-10``."""
+    name = _MONTHS[month - 1]
+    month_re = rf"(?:{name}|{name[:3]}\.?|sept\.?)" if month == 9 else rf"(?:{name}|{name[:3]}\.?)"
+    patterns = (rf"\b{month_re}\s+{day}\b(?!\d)", rf"\b{day}(?:st|nd|rd|th)?\s+{month_re}\b",
+                rf"\b\d{{4}}-{month:02d}-{day:02d}\b")
+    return any(re.search(p, text or "", re.I) for p in patterns)
+
+
 def trace_problems(meta: dict, body: str, facts: dict[str, str]) -> list[str]:
     """Each untagged stretch, each tag over more than one sentence, and each id not in ``facts``."""
     out = []
     definitions = 0
+    dated = as_of_dates(facts)
     for seg in draft_segments(meta, body):
         snippet = strip_tags(seg.text)[:90]
         if "D" in seg.ids:
@@ -140,6 +169,10 @@ def trace_problems(meta: dict, body: str, facts: dict[str, str]) -> list[str]:
         for fid in seg.ids:
             if fid != "D" and fid not in facts:
                 out.append(f"{seg.where}: {fid} is not a fact of the research section: \"{snippet}\"")
+            elif fid in dated and not names_date(strip_tags(seg.text), *dated[fid]):
+                month, day = dated[fid]
+                out.append(f"{seg.where}: {fid} holds as of {_MONTHS[month - 1].title()} {day}, name that date "
+                           f"in the sentence: \"{snippet}\"")
     if definitions > MAX_DEFINITIONS:
         out.append(f"{definitions} definition sentences {{D}} (at most {MAX_DEFINITIONS})")
     return out
