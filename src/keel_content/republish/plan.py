@@ -78,6 +78,12 @@ PLAN_SCHEMA: dict[str, Any] = {
                         "category": {"type": "string"},
                         "items": {"type": "array", "items": {"type": ["integer", "string"]},
                                   "description": "Feed item ids this brief consumes, if any."},
+                        "score": {"type": "integer", "minimum": 0, "maximum": 10,
+                                  "description": (
+                                      "The selection stage's value score, highest first: how much the "
+                                      "event moves a reader's next decision, and how likely a primary "
+                                      "page backs it. A host writes the top briefs and keeps the rest "
+                                      "in reserve.")},
                     },
                 },
                 {
