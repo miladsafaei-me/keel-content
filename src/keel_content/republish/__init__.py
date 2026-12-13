@@ -21,13 +21,16 @@ job onto a component or a builder, and writing the prose.
 For news, a plan's outputs can be ``brief``s: posts whose prose a host's own writing
 stage produces. ``harvest`` fetches their sources' text for that stage, and
 ``originality`` proves the written piece shares no long word run with them, and
-``evidence`` proves its research facts, quotes and dates are on those pages.
+``evidence`` proves its research facts, quotes and dates are on those pages, and
+``trace`` proves every sentence of a draft names the research facts it states.
 """
 from .plan import PLAN_SCHEMA, validate_plan
 from .compose import compose
 from .brief import visual_opportunities
 from .originality import copied_runs, shared_ratio
 from .evidence import date_problems, quote_problems, research_problems
+from .trace import render_final, section_facts, trace_problems, word_budget_problems
 
 __all__ = ["PLAN_SCHEMA", "validate_plan", "compose", "visual_opportunities",
-           "copied_runs", "shared_ratio", "research_problems", "quote_problems", "date_problems"]
+           "copied_runs", "shared_ratio", "research_problems", "quote_problems", "date_problems",
+           "trace_problems", "word_budget_problems", "section_facts", "render_final"]
