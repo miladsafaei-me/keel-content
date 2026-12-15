@@ -147,3 +147,14 @@ class DatedStateTests(SimpleTestCase):
 
     def test_undated_facts_are_untouched(self):
         self.assertEqual(self.problems("Aave voted. {F2}"), [])
+
+    def test_title_may_leave_the_date_to_the_excerpt(self):
+        """A date forced into a headline read badly ("... on Dec 9 and Dec 15", PropFirmTech 2026-12-15)."""
+        meta = {"title": "Aave held 4,200 ETH {F1}", "excerpt": "Aave held 4,200 ETH as of December 10. {F1}"}
+        self.assertEqual(trace_problems(meta, "Aave voted. {F2}", self.FACTS), [])
+
+    def test_title_without_the_date_needs_the_excerpt_to_name_it(self):
+        meta = {"title": "Aave held 4,200 ETH {F1}", "excerpt": "Aave voted on its treasury. {F2}"}
+        found = trace_problems(meta, "Aave voted. {F2}", self.FACTS)
+        self.assertEqual(len(found), 1)
+        self.assertIn("the excerpt names it", found[0])

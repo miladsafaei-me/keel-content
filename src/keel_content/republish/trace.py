@@ -17,7 +17,9 @@ Free prose hides which sentence rests on what. This module makes the writer show
 * **Dated states.** A fact that holds only on a date (holdings, a queue length, a register, what a party had not
   yet said) is written ``- [F4] as of 2026-12-10: <fact>``. A sentence that cites it must name that date (``as of
   December 10``, ``on Dec. 10``), so it can never read as true today. This is the error an independent audit found
-  most often after the fact-check had passed the piece.
+  most often after the fact-check had passed the piece. The title is the one exception (2026-12-15): a date forced
+  into a headline read badly ("... on Dec 9 and Dec 15"), so a title may cite a dated fact without its date, in the
+  past tense, and the excerpt printed under it must then name that date instead.
 
 A sentence with no fact behind it cannot carry a tag, so it has to go: that is the point.
 """
@@ -152,6 +154,7 @@ def trace_problems(meta: dict, body: str, facts: dict[str, str]) -> list[str]:
     out = []
     definitions = 0
     dated = as_of_dates(facts)
+    title_dated: list[str] = []
     for seg in draft_segments(meta, body):
         snippet = strip_tags(seg.text)[:90]
         if "D" in seg.ids:
@@ -169,10 +172,18 @@ def trace_problems(meta: dict, body: str, facts: dict[str, str]) -> list[str]:
         for fid in seg.ids:
             if fid != "D" and fid not in facts:
                 out.append(f"{seg.where}: {fid} is not a fact of the research section: \"{snippet}\"")
+            elif fid in dated and seg.where == "title":
+                title_dated.append(fid)
             elif fid in dated and not names_date(strip_tags(seg.text), *dated[fid]):
                 month, day = dated[fid]
                 out.append(f"{seg.where}: {fid} holds as of {_MONTHS[month - 1].title()} {day}, name that date "
                            f"in the sentence: \"{snippet}\"")
+    excerpt = strip_tags(str(meta.get("excerpt") or ""))
+    for fid in title_dated:
+        if not names_date(excerpt, *dated[fid]):
+            month, day = dated[fid]
+            out.append(f"title: {fid} holds as of {_MONTHS[month - 1].title()} {day}; the title may leave the date out, "
+                       f"but then the excerpt names it")
     if definitions > MAX_DEFINITIONS:
         out.append(f"{definitions} definition sentences {{D}} (at most {MAX_DEFINITIONS})")
     return out
