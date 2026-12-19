@@ -6,8 +6,9 @@ operator plus ``since_time``/``until_time`` unix-second bounds, paginated by
 cursor. This module is HTTP-only and stores nothing — the monitor service turns
 the returned tweets into ``TweetCandidate`` rows.
 
-The API key is read from the ``twitterapi_API_KEY`` environment variable
-(Django loads the project-root ``.env`` at startup) or passed explicitly.
+Set ``BLIPBIRD_API_KEY`` in the project-root ``.env`` to opt in to paid X
+search. Each returned page can incur charges before candidate deduplication.
+Explicit keys and ``twitterapi_API_KEY`` stay on the original service.
 """
 
 from __future__ import annotations
@@ -65,8 +66,7 @@ def resolve_api_key(explicit: str | None = None) -> str:
     key = (explicit or os.environ.get("twitterapi_API_KEY") or "").strip()
     if not key:
         raise TwitterApiError(
-            "twitterapi.io API key not set. Add twitterapi_API_KEY to the "
-            "project-root .env (the value from twitterapi.io)."
+            "X search key not set. Configure BLIPBIRD_API_KEY in the project-root .env."
         )
     return key
 
@@ -77,6 +77,14 @@ class TwitterClient:
     timeout: int = 20
     request_delay: float = 1.0  # seconds between paginated / per-account calls
     session: requests.Session = field(default_factory=requests.Session)
+    use_blipbird: bool = False
+
+    @classmethod
+    def configured(cls, explicit: str | None = None) -> "TwitterClient":
+        key = os.environ.get("BLIPBIRD_API_KEY", "").strip()
+        if key and not explicit:
+            return cls(api_key=key, use_blipbird=True)
+        return cls(api_key=resolve_api_key(explicit))
 
     def __post_init__(self) -> None:
         self.session.headers.update({"X-API-Key": self.api_key})
@@ -94,6 +102,7 @@ class TwitterClient:
 
         tweets: list[Tweet] = []
         cursor: str | None = None
+        seen: set[str] = set()
         for _ in range(_MAX_PAGES):
             params = {"query": query, "queryType": "Latest"}
             if cursor:
@@ -108,6 +117,9 @@ class TwitterClient:
             cursor = payload.get("next_cursor")
             if not cursor:
                 break
+            if cursor in seen:
+                raise TwitterApiError("Repeated X search cursor")
+            seen.add(cursor)
             time.sleep(self.request_delay)
 
         return tweets
@@ -125,15 +137,24 @@ class TwitterClient:
 
     def _get_with_retry(self, params: dict, max_retries: int = 4) -> dict:
         """GET advanced_search, backing off on 429 rate-limit responses."""
-        url = f"{BASE_URL}{ADVANCED_SEARCH_PATH}"
+        origin = "https://api.blipbird.com" if self.use_blipbird else BASE_URL
+        url = f"{origin}{ADVANCED_SEARCH_PATH}"
         for attempt in range(max_retries + 1):
-            resp = self.session.get(url, params=params, timeout=self.timeout)
+            resp = self.session.get(url, params=params, timeout=self.timeout, allow_redirects=False)
             if resp.status_code == 429 and attempt < max_retries:
                 time.sleep(2 ** attempt)  # 1s, 2s, 4s, 8s
                 continue
-            if resp.status_code >= 400:
-                raise TwitterApiError(
-                    f"twitterapi.io {resp.status_code}: {resp.text[:200]}"
-                )
-            return resp.json()
-        raise TwitterApiError("twitterapi.io: exhausted retries on 429")
+            if resp.status_code == 410 and not self.use_blipbird:
+                raise TwitterApiError("TwitterAPI.io retired (410). Set BLIPBIRD_API_KEY.")
+            if resp.status_code != 200:
+                raise TwitterApiError(f"X search HTTP {resp.status_code}")
+            payload = resp.json()
+            if (
+                not isinstance(payload, dict)
+                or payload.get("status") in ("failed", "error")
+                or payload.get("error")
+                or not isinstance(payload.get("tweets"), list)
+            ):
+                raise TwitterApiError("Invalid X search response")
+            return payload
+        raise TwitterApiError("X search exhausted retries on 429")

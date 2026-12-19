@@ -14,7 +14,7 @@ from django.utils import timezone as dj_timezone
 
 from keel_content.models import TweetCandidate, TwitterSource
 
-from .client import Tweet, TwitterClient, resolve_api_key
+from .client import Tweet, TwitterClient
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ def fetch_and_store(
     if not sources:
         return {"sources": 0, "fetched": 0, "new": 0, "skipped": 0}
 
-    client = TwitterClient(api_key=resolve_api_key(api_key))
+    client = TwitterClient.configured(api_key)
     stats = {"sources": len(sources), "fetched": 0, "new": 0, "skipped": 0}
 
     for source in sources:
