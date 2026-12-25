@@ -136,6 +136,14 @@ def numbers_in(text: str) -> set[float]:
     return out
 
 
+_WORDS = {w: float(n) for n, w in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+
+
+def _stated_numbers(evidence: str) -> set[float]:
+    """The numbers an excerpt carries, small ones written as words included ("three days")."""
+    return numbers_in(evidence) | {_WORDS[w] for w in re.findall(r"[a-z]+", evidence.lower()) if w in _WORDS}
+
+
 def load(path: str | Path) -> dict:
     import yaml
 
@@ -313,7 +321,7 @@ def problems(data: Mapping, texts: Mapping[str, str] | None, bars: Mapping | Non
         if "text" in item:
             if len(evidence.split()) < 3:
                 out.append(f"input {key}: evidence excerpt is under three words")
-        elif type(item.get("value")) in (int, float) and abs(float(item["value"])) not in numbers_in(evidence):
+        elif type(item.get("value")) in (int, float) and abs(float(item["value"])) not in _stated_numbers(evidence):
             out.append(f"input {key}: its evidence does not carry the number {item['value']}")
         if len(evidence) < 8:
             out.append(f"input {key}: evidence excerpt is too short to place on the page")
@@ -420,10 +428,10 @@ def render(data: Mapping, bars: Mapping | None = None, *, note_class: str = "kee
             raise ValueError(f"chart: {report['failed']}")
         lines += [html.strip(), ""]
     note = [_fill(data["method"], shown).rstrip(".") + "."]
-    assumed = [f"{shown[k]} is {i['assume']}" for k, i in (data.get("inputs") or {}).items()
+    assumed = [f"{shown[k]} ({i['assume']})" for k, i in (data.get("inputs") or {}).items()
                if isinstance(i, dict) and "assume" in i]
     if assumed:
-        note.append("Assumed: " + ", ".join(assumed) + ".")
+        note.append("Also used: " + ", ".join(assumed) + ".")
     links = [f"[{s['name']}]({s['url']})" for s in (data.get("sources") or {}).values()]
     symbols = dict.fromkeys(i["bar"]["symbol"] for i in (data.get("inputs") or {}).values()
                             if isinstance(i, dict) and "bar" in i)

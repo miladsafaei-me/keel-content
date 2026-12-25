@@ -53,6 +53,16 @@ class FiguresTests(SimpleTestCase):
         data["inputs"]["I2"]["value"] = 3.5
         self.assertTrue(any("does not carry" in p for p in figures.problems(data, TEXTS)))
 
+    def test_a_small_number_may_be_written_as_a_word_on_the_page(self):
+        data = self.data()
+        data["inputs"]["I2"].update(value=3, evidence="it takes three days")
+        self.assertEqual(figures.problems(data, {PAGE: TEXTS[PAGE] + " it takes three days"}), [])
+
+    def test_an_assumption_is_shown_under_the_table(self):
+        data = self.data()
+        data["inputs"]["A1"] = {"value": 30, "assume": "the days in November"}
+        self.assertIn("Also used: 30 (the days in November).", figures.render(data))
+
     def test_evidence_must_be_on_its_own_page(self):
         data = self.data()
         data["inputs"]["I2"]["evidence"] = "In November the gauge rose 3.4 percent"
