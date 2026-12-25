@@ -104,6 +104,7 @@ class Fact:
 
 
 _FACT_URL = re.compile(r"\[(https?://[^\]\s]+)\]")
+_COMPUTED = re.compile(r"^-\s*\[F\d+\]\s*computed\s+[a-z0-9-]+\.[A-Z]\d+")
 _EVIDENCE = re.compile(r"evidence:\s*[\"“](.+?)[\"”]\s*$")
 
 
@@ -125,6 +126,9 @@ def parse_research(markdown: str) -> list[Fact]:
             in_facts = False
             continue
         if not in_facts or not line.startswith("- "):
+            continue
+        if _COMPUTED.match(line):
+            # A number we worked out has no page; keel_content.republish.figures checks it against its data file.
             continue
         urls = _FACT_URL.findall(line)
         evidence = ""

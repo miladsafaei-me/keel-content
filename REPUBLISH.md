@@ -150,3 +150,13 @@ and then vanishes at a moment unrelated to the graft.
 - **Never read numbers off a chart with a model.** `page-extract chart` recovers
   the series from pixels; a model asked to read a chart invents plausible values
   and you cannot tell which.
+
+## Figures the newsroom works out itself (`republish.figures`, v0.30.0)
+
+A story made only of other pages' sentences repeats them. A host's research stage may write one YAML file per story
+with sourced inputs and formulas; `figures.problems` checks each input against its page and refuses typed numbers,
+`values_of` evaluates the formulas (no model does arithmetic), `render` draws a table and an optional keel-ui chart,
+and `insert_section` puts them into the story. Market prices are inputs too (`fetch_bars`, hourly bars through
+keel-crawler's pool, stored beside the file). A story sentence cites a result through a `computed` fact
+(`computed_problems`). The module docstring holds the file's shape. The host keeps the verdict ledger and the command:
+the three magazines' `newsroom/story_data.py` and `*_data` are the reference.
